@@ -11,22 +11,26 @@ set ROOT=%~dp0..
 set SRC=%~dp0src
 
 echo Building MF4018_Scan.exe ...
-%CSC% /nologo /target:winexe /main:GuiApp /out:"%ROOT%\MF4018_Scan.exe" ^
+%CSC% /nologo /codepage:65001 /target:winexe /main:GuiApp /out:"%ROOT%\MF4018_Scan.exe" ^
+  /win32manifest:"%SRC%\MF4018_Scan.exe.manifest" ^
   /r:System.Windows.Forms.dll /r:System.Drawing.dll ^
+  /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll ^
   "%SRC%\GuiApp.cs" ^
   "%SRC%\CropForm.cs" ^
   "%SRC%\ImageTools.cs" ^
   "%SRC%\ScanJob.cs" ^
   "%SRC%\PixmaIclass.cs" ^
   "%SRC%\UsbScanTransport.cs" ^
-  "%SRC%\ImageOutput.cs"
+  "%SRC%\ImageOutput.cs" ^
+  "%SRC%\ScannerModels.cs" ^
+  "%SRC%\DriverSetup.cs"
 if errorlevel 1 (
   echo BUILD FAILED
   exit /b 1
 )
 
-echo Building USB reset helper ...
-%CSC% /nologo /target:exe /main:UsbResetHelper /out:"%ROOT%\_service\UsbResetHelper.exe" ^
+echo Building USB helper ...
+%CSC% /nologo /codepage:65001 /target:winexe /main:UsbResetHelper /out:"%ROOT%\_service\UsbResetHelper.exe" ^
   /win32manifest:"%SRC%\UsbResetHelper.exe.manifest" ^
   "%SRC%\UsbResetHelper.cs"
 if errorlevel 1 (

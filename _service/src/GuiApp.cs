@@ -3,9 +3,12 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 // Simple, elderly-friendly Windows GUI. No console window, no command line.
+// DPI-aware: all positions/sizes are scaled from 96-DPI design units, fonts are
+// in points and scale automatically, so 125/150/175% Windows scaling stays sharp.
 internal static class GuiApp
 {
     [STAThread]
@@ -16,13 +19,14 @@ internal static class GuiApp
         Application.Run(new MainForm());
     }
 
-    private enum WorkStage { Final, Preview }
+    private enum WorkStage { Final, Preview, Setup }
 
     private sealed class ScanArgs
     {
         public WorkStage Stage;
         public ScanSettings Settings;
         public int ExpectedBytes;
+        public ScannerModel Model;
     }
 
     private sealed class ScanResult
@@ -56,16 +60,41 @@ internal static class GuiApp
         private WorkStage _lastStage;
         private ScanSettings _lastSettings;
         private bool _resetDone;
+        private float _uiScale = 1f;
+        private ScannerModel _detectedModel;
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForSystem();
 
         public MainForm()
         {
-            Text = "Сканирование. Canon MF4018";
-            StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleMode = AutoScaleMode.None;
+            try { _uiScale = GetDpiForSystem() / 96f; }
+            catch
+            {
+                try
+                {
+                    using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                        _uiScale = g.DpiX / 96f;
+                }
+                catch { _uiScale = 1f; }
+            }
+            if (_uiScale < 1f) _uiScale = 1f;
+            if (_uiScale > 4f) _uiScale = 4f;
+
+            try
+            {
+                ScannerUsbDevice dev = ScannerDevice.Find();
+                if (dev != null) _detectedModel = ScannerModel.Find(dev.Pid);
+            }
+            catch { }
+
+            Text = "Сканирование. " + ModelTitle();
+            StartPosition = FormStartPosition.Manual;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
             BackColor = Color.White;
-            ClientSize = new Size(920, 720);
             Font = new Font("Segoe UI", 12F);
 
             _outDir = Path.Combine(
@@ -80,6 +109,44 @@ internal static class GuiApp
             _worker.DoWork += Worker_DoWork;
             _worker.ProgressChanged += Worker_ProgressChanged;
             _worker.RunWorkerCompleted += Worker_RunWorkerCompleted;
+
+            FitToScreen();
+        }
+
+        private string ModelTitle()
+        {
+            return _detectedModel != null ? _detectedModel.DisplayName : "Canon imageCLASS";
+        }
+
+        private int S(int value)
+        {
+            return (int)Math.Round(value * _uiScale);
+        }
+
+        private void Place(Control c, int x, int y, int w, int h)
+        {
+            c.Location = new Point(S(x), S(y));
+            c.Size = new Size(S(w), S(h));
+        }
+
+        private void FitToScreen()
+        {
+            int wantW = S(920);
+            int wantH = S(542);
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            int maxW = Math.Max(S(640), wa.Width - S(16));
+            int maxH = Math.Max(S(420), wa.Height - S(40));
+            int cw = Math.Min(wantW, maxW);
+            int ch = Math.Min(wantH, maxH);
+            ClientSize = new Size(cw, ch);
+            if (cw < wantW || ch < wantH)
+            {
+                AutoScroll = true;
+                AutoScrollMinSize = new Size(wantW, wantH);
+            }
+            int x = wa.X + Math.Max(0, (wa.Width - Width) / 2);
+            int y = wa.Y + Math.Max(0, (wa.Height - Height) / 2);
+            Location = new Point(x, y);
         }
 
         private static Font F(float size, bool bold)
@@ -91,120 +158,107 @@ internal static class GuiApp
         private void BuildUi()
         {
             Label header = new Label();
-            header.Text = "Сканирование на Canon MF4018";
-            header.Location = new Point(24, 16);
-            header.Size = new Size(872, 44);
-            header.Font = F(20F, true);
+            header.Text = "Сканирование на " + ModelTitle();
+            Place(header, 24, 8, 872, 32);
+            header.Font = F(18.5F, true);
             header.ForeColor = Color.FromArgb(30, 60, 90);
+            header.TextAlign = ContentAlignment.MiddleLeft;
             Controls.Add(header);
 
             Label hint = new Label();
             hint.Text = "Положите лист на стекло МФУ и закройте крышку. Потом нажмите зелёную кнопку.";
-            hint.Location = new Point(24, 64);
-            hint.Size = new Size(872, 36);
-            hint.Font = F(13F, false);
+            Place(hint, 24, 40, 872, 26);
+            hint.Font = F(11.5F, false);
             hint.ForeColor = Color.FromArgb(70, 70, 70);
+            hint.TextAlign = ContentAlignment.MiddleLeft;
             Controls.Add(hint);
 
             GroupBox gbWhat = new GroupBox();
             gbWhat.Text = "Что сканируем?";
-            gbWhat.Location = new Point(24, 112);
-            gbWhat.Size = new Size(872, 190);
-            gbWhat.Font = F(12F, true);
+            Place(gbWhat, 24, 68, 872, 152);
+            gbWhat.Font = F(11.5F, true);
             Controls.Add(gbWhat);
 
             _rbDocument = new RadioButton();
             _rbDocument.Text = "Обычный документ";
-            _rbDocument.Location = new Point(24, 28);
-            _rbDocument.Size = new Size(820, 34);
-            _rbDocument.Font = F(14F, false);
+            Place(_rbDocument, 20, 23, 830, 30);
+            _rbDocument.Font = F(13F, false);
             _rbDocument.Checked = true;
             gbWhat.Controls.Add(_rbDocument);
 
             _rbPhoto = new RadioButton();
-            _rbPhoto.Text = "Старая фотография (убрать белые поля)";
-            _rbPhoto.Location = new Point(24, 70);
-            _rbPhoto.Size = new Size(820, 34);
-            _rbPhoto.Font = F(14F, false);
+            _rbPhoto.Text = "Фотография (удаление белых полей вокруг)";
+            Place(_rbPhoto, 20, 53, 830, 30);
+            _rbPhoto.Font = F(13F, false);
             gbWhat.Controls.Add(_rbPhoto);
 
             _rbManual = new RadioButton();
-            _rbManual.Text = "Выбрать часть листа (сначала предпросмотр)";
-            _rbManual.Location = new Point(24, 112);
-            _rbManual.Size = new Size(820, 34);
-            _rbManual.Font = F(14F, false);
+            _rbManual.Text = "Выбор части листа";
+            Place(_rbManual, 20, 83, 830, 30);
+            _rbManual.Font = F(13F, false);
             gbWhat.Controls.Add(_rbManual);
 
             _rbMono = new RadioButton();
-            _rbMono.Text = "Чёрно-белый документ";
-            _rbMono.Location = new Point(24, 154);
-            _rbMono.Size = new Size(820, 34);
-            _rbMono.Font = F(14F, false);
+            _rbMono.Text = "Черно-белый документ";
+            Place(_rbMono, 20, 113, 830, 30);
+            _rbMono.Font = F(13F, false);
             gbWhat.Controls.Add(_rbMono);
 
             GroupBox gbFormat = new GroupBox();
             gbFormat.Text = "Формат файла";
-            gbFormat.Location = new Point(24, 312);
-            gbFormat.Size = new Size(872, 72);
-            gbFormat.Font = F(12F, true);
+            Place(gbFormat, 24, 226, 872, 62);
+            gbFormat.Font = F(11.5F, true);
             Controls.Add(gbFormat);
 
             _rbJpg = new RadioButton();
             _rbJpg.Text = "JPG — для фото (рекомендуется)";
-            _rbJpg.Location = new Point(24, 24);
-            _rbJpg.Size = new Size(260, 36);
-            _rbJpg.Font = F(12F, false);
+            Place(_rbJpg, 20, 22, 270, 30);
+            _rbJpg.Font = F(11F, false);
             _rbJpg.Checked = true;
             gbFormat.Controls.Add(_rbJpg);
 
             _rbPdf = new RadioButton();
             _rbPdf.Text = "PDF — для документов";
-            _rbPdf.Location = new Point(306, 24);
-            _rbPdf.Size = new Size(250, 36);
-            _rbPdf.Font = F(12F, false);
+            Place(_rbPdf, 310, 22, 255, 30);
+            _rbPdf.Font = F(11F, false);
             gbFormat.Controls.Add(_rbPdf);
 
             _rbPng = new RadioButton();
             _rbPng.Text = "PNG — без потерь";
-            _rbPng.Location = new Point(578, 24);
-            _rbPng.Size = new Size(270, 36);
-            _rbPng.Font = F(12F, false);
+            Place(_rbPng, 590, 22, 265, 30);
+            _rbPng.Font = F(11F, false);
             gbFormat.Controls.Add(_rbPng);
 
             GroupBox gbWhere = new GroupBox();
             gbWhere.Text = "Куда сохранить?";
-            gbWhere.Location = new Point(24, 396);
-            gbWhere.Size = new Size(872, 86);
-            gbWhere.Font = F(12F, true);
+            Place(gbWhere, 24, 294, 872, 78);
+            gbWhere.Font = F(11.5F, true);
             Controls.Add(gbWhere);
 
             Label folderTitle = new Label();
             folderTitle.Text = "Файл появится здесь:";
-            folderTitle.Location = new Point(18, 18);
-            folderTitle.Size = new Size(300, 24);
-            folderTitle.Font = F(11F, false);
+            Place(folderTitle, 16, 22, 300, 20);
+            folderTitle.Font = F(10.5F, false);
             gbWhere.Controls.Add(folderTitle);
 
             _lblFolder = new Label();
             _lblFolder.Text = _outDir;
-            _lblFolder.Location = new Point(18, 42);
-            _lblFolder.Size = new Size(650, 28);
-            _lblFolder.Font = F(12F, false);
+            Place(_lblFolder, 16, 43, 640, 24);
+            _lblFolder.Font = F(11F, false);
             _lblFolder.ForeColor = Color.FromArgb(40, 90, 150);
+            _lblFolder.AutoEllipsis = true;
             gbWhere.Controls.Add(_lblFolder);
 
             _btnFolder = new Button();
             _btnFolder.Text = "Выбрать другую папку";
-            _btnFolder.Location = new Point(690, 24);
-            _btnFolder.Size = new Size(160, 40);
+            Place(_btnFolder, 666, 24, 190, 38);
             _btnFolder.Font = F(11F, false);
             _btnFolder.Click += BtnFolder_Click;
             gbWhere.Controls.Add(_btnFolder);
 
             _btnScan = new Button();
             _btnScan.Text = "СКАНИРОВАТЬ";
-            _btnScan.Location = new Point(24, 498);
-            _btnScan.Size = new Size(872, 62);
+            Place(_btnScan, 24, 380, 872, 54);
             _btnScan.Font = F(18F, true);
             _btnScan.BackColor = Color.FromArgb(39, 174, 96);
             _btnScan.ForeColor = Color.White;
@@ -216,8 +270,7 @@ internal static class GuiApp
             AcceptButton = _btnScan;
 
             _bar = new ProgressBar();
-            _bar.Location = new Point(24, 576);
-            _bar.Size = new Size(872, 22);
+            Place(_bar, 24, 440, 872, 16);
             _bar.Minimum = 0;
             _bar.Maximum = 100;
             _bar.Value = 0;
@@ -225,33 +278,31 @@ internal static class GuiApp
 
             _lblStatus = new Label();
             _lblStatus.Text = "Всё готово. Нажмите зелёную кнопку, когда лист лежит на стекле.";
-            _lblStatus.Location = new Point(24, 608);
-            _lblStatus.Size = new Size(872, 36);
-            _lblStatus.Font = F(13F, false);
+            Place(_lblStatus, 24, 460, 872, 30);
+            _lblStatus.Font = F(11.5F, false);
             _lblStatus.ForeColor = Color.FromArgb(60, 60, 60);
+            _lblStatus.TextAlign = ContentAlignment.MiddleLeft;
+            _lblStatus.AutoEllipsis = true;
             Controls.Add(_lblStatus);
 
             _btnOpen = new Button();
             _btnOpen.Text = "Открыть папку с файлами";
-            _btnOpen.Location = new Point(24, 656);
-            _btnOpen.Size = new Size(300, 42);
-            _btnOpen.Font = F(12F, false);
+            Place(_btnOpen, 24, 498, 300, 36);
+            _btnOpen.Font = F(11.5F, false);
             _btnOpen.Click += BtnOpen_Click;
             Controls.Add(_btnOpen);
 
             _btnHelp = new Button();
             _btnHelp.Text = "Что делать, если не работает?";
-            _btnHelp.Location = new Point(340, 656);
-            _btnHelp.Size = new Size(250, 42);
-            _btnHelp.Font = F(12F, false);
+            Place(_btnHelp, 340, 498, 250, 36);
+            _btnHelp.Font = F(11.5F, false);
             _btnHelp.Click += BtnHelp_Click;
             Controls.Add(_btnHelp);
 
             _btnExit = new Button();
             _btnExit.Text = "Выйти";
-            _btnExit.Location = new Point(606, 656);
-            _btnExit.Size = new Size(290, 42);
-            _btnExit.Font = F(12F, false);
+            Place(_btnExit, 606, 498, 290, 36);
+            _btnExit.Font = F(11.5F, false);
             _btnExit.Click += BtnExit_Click;
             Controls.Add(_btnExit);
             CancelButton = _btnExit;
@@ -282,9 +333,12 @@ internal static class GuiApp
                 "2. Положите лист на стекло и закройте крышку.\n" +
                 "3. Нажмите зелёную кнопку «СКАНИРОВАТЬ».\n" +
                 "4. Дождитесь сообщения «Готово».\n\n" +
-                "Если выбрали «Выбрать часть листа»:\n" +
+                "Если выбрали «Выбор части листа»:\n" +
                 "сначала появится предпросмотр. Обведите нужный кусочек\n" +
                 "и нажмите «Сканировать выбранное».\n\n" +
+                "Если сканер ещё ни разу не настраивался в Windows,\n" +
+                "программа сама скачает официальный драйвер Canon\n" +
+                "и попросит один раз нажать «Да» в окне Windows.\n\n" +
                 "Если сканер не отвечает:\n" +
                 "1. Выключите и снова включите МФУ кнопкой питания.\n" +
                 "2. Проверьте, что на стекле нет карточки, мешающей каретке.\n" +
@@ -309,12 +363,83 @@ internal static class GuiApp
             ScanSettings s = MakeSettings();
             _finalSettings = s;
 
+            int usbState = 0;
+            try { usbState = ScannerDevice.CheckUsbscan(); }
+            catch { usbState = 0; }
+
+            if (usbState == 1)
+            {
+                StartScannerSetupIfNeeded();
+                return;
+            }
+            BeginScan();
+        }
+
+        private void StartScannerSetupIfNeeded()
+        {
+            ScannerUsbDevice dev = null;
+            try { dev = ScannerDevice.Find(); }
+            catch { }
+            if (dev == null)
+            {
+                ShowAlert(
+                    "МФУ Canon не найдено.\n\n" +
+                    "1. Проверьте, что МФУ включено кнопкой питания.\n" +
+                    "2. Проверьте USB-кабель.\n" +
+                    "3. Выключите и снова включите МФУ.\n\n" +
+                    "Потом нажмите «СКАНИРОВАТЬ» ещё раз.",
+                    "Сканер не найден",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            ScannerModel model = ScannerModel.Find(dev.Pid);
+            if (model == null)
+            {
+                string code = "USB\\VID_04A9&PID_" + dev.Pid.ToString("X4") + "&MI_00";
+                ShowAlert(
+                    "Найдено МФУ Canon другой модели:\n" + code + "\n\n" +
+                    "Автоматическая настройка пока умеет только:\n" +
+                    "• Canon MF4018 / MF4010\n" +
+                    "• Canon MF4320-4350\n\n" +
+                    "Программа ничего не устанавливала наугад. " +
+                    "Для этой модели нужен официальный драйвер Canon, " +
+                    "после него можно снова нажать «СКАНИРОВАТЬ».",
+                    "Модель пока не поддерживается",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            DialogResult ans = Alert(
+                "Сканер ещё не настроен в Windows.\n\n" +
+                "Программа один раз сделает всё сама:\n" +
+                "1. Скачает официальный драйвер " + model.DisplayName +
+                " с сайта Canon (нужен интернет).\n" +
+                "2. Появится окно Windows с запросом — нажмите «Да».\n" +
+                "3. Сканер настроится, и сразу начнётся сканирование.\n\n" +
+                "Настроить сканер сейчас?",
+                "Первый запуск: настройка сканера",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (ans != DialogResult.Yes) return;
+
+            ScanArgs sa = new ScanArgs();
+            sa.Stage = WorkStage.Setup;
+            sa.Model = model;
+            SetBusy(true);
+            _bar.Value = 0;
+            _lblStatus.Text = "Готовимся настроить сканер...";
+            _worker.RunWorkerAsync(sa);
+        }
+
+        private void BeginScan()
+        {
+            ScanSettings s = _finalSettings;
             if (_rbManual.Checked)
             {
                 ScanSettings preview = new ScanSettings();
                 // 150 dpi is already proven on this device and is still fast.
                 // Avoid experimental 75 dpi, which can leave the scanner busy.
-                preview.Dpi = 150; // proven safe on MF4010
+                preview.Dpi = 150; // proven safe
                 preview.Color = true;
                 preview.OutputDir = s.OutputDir;
                 preview.BaseName = s.BaseName + "_preview";
@@ -426,6 +551,24 @@ internal static class GuiApp
         {
             ScanArgs args = (ScanArgs)e.Argument;
             BackgroundWorker w = (BackgroundWorker)sender;
+
+            if (args.Stage == WorkStage.Setup)
+            {
+                try
+                {
+                    DriverSetup.Ensure(args.Model, delegate(int pct, string text)
+                    {
+                        w.ReportProgress(pct, text);
+                    });
+                    e.Result = new ScanResult { Stage = WorkStage.Setup };
+                }
+                catch (Exception ex)
+                {
+                    e.Result = new ScanResult { Stage = WorkStage.Setup, Error = ex.Message };
+                }
+                return;
+            }
+
             Action<int> report = delegate(int bytes)
             {
                 int pct = args.ExpectedBytes <= 0
@@ -462,6 +605,12 @@ internal static class GuiApp
         private void Worker_ProgressChanged(object sender, ProgressChangedEventArgs e)
         {
             _bar.Value = e.ProgressPercentage;
+            string status = e.UserState as string;
+            if (status != null)
+            {
+                _lblStatus.Text = status;
+                return;
+            }
             string what = _lblStatus.Text.StartsWith("Делаем") ? "предпросмотр" : "сканирование";
             _lblStatus.Text = "Идёт " + what + "... " + e.ProgressPercentage + "%";
         }
@@ -475,6 +624,13 @@ internal static class GuiApp
                 _bar.Value = 0;
                 string msg = r == null ? "Неизвестная ошибка." : r.Error;
                 _lblStatus.Text = "Не получилось. Прочитайте сообщение на экране.";
+
+                if (r != null && r.Stage == WorkStage.Setup)
+                {
+                    ShowAlert(msg, "Не получилось настроить сканер",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
 
                 if (!_resetDone && IsStuckError(msg) && AskForUsbReset())
                 {
@@ -492,6 +648,14 @@ internal static class GuiApp
 
                 ShowAlert(msg, "Не получилось сканировать",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (r.Stage == WorkStage.Setup)
+            {
+                _bar.Value = 0;
+                _lblStatus.Text = "Сканер настроен. Начинаем сканирование...";
+                BeginScan();
                 return;
             }
 
@@ -598,6 +762,11 @@ internal static class GuiApp
         private static string FriendlyError(Exception ex)
         {
             string m = ex == null ? "" : ex.Message;
+            if (m.Contains("Usbscan0"))
+            {
+                return "Windows пока не видит сканер.\n\n" +
+                       "Нажмите «СКАНИРОВАТЬ» ещё раз — программа сама настроит драйвер.";
+            }
             if (m.Contains("995") || m.Contains("WriteFile") ||
                 m.Contains("нет ответа") || m.Contains("query_status") ||
                 m.Contains("not responding"))
@@ -628,12 +797,12 @@ internal static class GuiApp
                 if (Directory.Exists(_outDir))
                     Process.Start("explorer.exe", "\"" + _outDir + "\"");
                 else
-                    ShowAlert( "Папка ещё не создана. Сначала сканируйте.",
+                    ShowAlert("Папка ещё не создана. Сначала сканируйте.",
                         "Папка не найдена", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                ShowAlert( "Не удалось открыть папку:\n" + ex.Message,
+                ShowAlert("Не удалось открыть папку:\n" + ex.Message,
                     "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
