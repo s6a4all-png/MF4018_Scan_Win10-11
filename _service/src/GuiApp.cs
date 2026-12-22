@@ -426,8 +426,10 @@ internal static class GuiApp
             sa.Stage = WorkStage.Setup;
             sa.Model = model;
             SetBusy(true);
+            _btnScan.Text = "НАСТРОЙКА ДРАЙВЕРА...";
+            _bar.Style = ProgressBarStyle.Blocks;
             _bar.Value = 0;
-            _lblStatus.Text = "Готовимся настроить сканер...";
+            _lblStatus.Text = "Начинаем настройку сканера...";
             _worker.RunWorkerAsync(sa);
         }
 
@@ -500,6 +502,7 @@ internal static class GuiApp
             args.Settings = settings;
             args.ExpectedBytes = ExpectedBytes(settings);
             SetBusy(true);
+            _bar.Style = ProgressBarStyle.Blocks;
             _bar.Value = 0;
             _lblStatus.Text = status;
             _worker.RunWorkerAsync(args);
@@ -604,7 +607,23 @@ internal static class GuiApp
 
         private void Worker_ProgressChanged(object sender, ProgressChangedEventArgs e)
         {
-            _bar.Value = e.ProgressPercentage;
+            // Negative percent means "still working, exact progress unknown":
+            // show the animated marquee so a long driver setup never looks frozen.
+            if (e.ProgressPercentage < 0)
+            {
+                if (_bar.Style != ProgressBarStyle.Marquee)
+                {
+                    _bar.Style = ProgressBarStyle.Marquee;
+                    _bar.MarqueeAnimationSpeed = 30;
+                }
+            }
+            else
+            {
+                if (_bar.Style != ProgressBarStyle.Blocks)
+                    _bar.Style = ProgressBarStyle.Blocks;
+                int value = Math.Max(0, Math.Min(100, e.ProgressPercentage));
+                _bar.Value = value;
+            }
             string status = e.UserState as string;
             if (status != null)
             {
@@ -612,12 +631,14 @@ internal static class GuiApp
                 return;
             }
             string what = _lblStatus.Text.StartsWith("Делаем") ? "предпросмотр" : "сканирование";
-            _lblStatus.Text = "Идёт " + what + "... " + e.ProgressPercentage + "%";
+            _lblStatus.Text = "Идёт " + what + "... " + Math.Max(0, e.ProgressPercentage) + "%";
         }
 
         private void Worker_RunWorkerCompleted(object sender, RunWorkerCompletedEventArgs e)
         {
             SetBusy(false);
+            if (_bar.Style != ProgressBarStyle.Blocks)
+                _bar.Style = ProgressBarStyle.Blocks;
             ScanResult r = e.Result as ScanResult;
             if (r == null || !string.IsNullOrEmpty(r.Error))
             {
@@ -653,6 +674,7 @@ internal static class GuiApp
 
             if (r.Stage == WorkStage.Setup)
             {
+                _bar.Style = ProgressBarStyle.Blocks;
                 _bar.Value = 0;
                 _lblStatus.Text = "Сканер настроен. Начинаем сканирование...";
                 BeginScan();

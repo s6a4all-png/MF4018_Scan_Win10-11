@@ -24,6 +24,7 @@ internal static class DriverSetup
         Directory.CreateDirectory(cacheDir);
         string package = Path.Combine(cacheDir, model.PackageFileName);
 
+        bool downloaded = false;
         if (!(File.Exists(package) && HashMatches(package, model.PackageSha256)))
         {
             Exception last = null;
@@ -33,7 +34,7 @@ internal static class DriverSetup
                 {
                     report(2, "Скачиваем драйвер Canon (" + model.PackageSizeText + ")...");
                     Download(url, package, report);
-                    if (HashMatches(package, model.PackageSha256)) { last = null; break; }
+                    if (HashMatches(package, model.PackageSha256)) { last = null; downloaded = true; break; }
                     last = new InvalidDataException("Файл не совпал с проверенной копией Canon");
                     TryDelete(package);
                 }
@@ -55,7 +56,8 @@ internal static class DriverSetup
             }
         }
 
-        report(55, "Готовим драйвер сканера...");
+        report(52, downloaded ? "Драйвер Canon скачан и проверен." : "Драйвер Canon уже скачан и проверен.");
+        report(58, "Распаковываем драйвер сканера...");
         string work = Path.Combine(Path.GetTempPath(),
             "MF4018_Scan_setup_" + Process.GetCurrentProcess().Id);
         try
@@ -65,20 +67,24 @@ internal static class DriverSetup
             ExtractFiles(package, work, model.InfName, model.CatName, "scan.cab");
             string inf = Path.Combine(work, model.InfName);
 
-            report(62, "Настраиваем сканер. В окне Windows нажмите «Да»...");
-            RunHelper(inf, model);
+            // Setup takes tens of seconds with no percentage available; keep the
+            // status line and marquee moving so the window never looks frozen.
+            report(-1, "Сейчас Windows запросит разрешение — нажмите «Да» в окне.");
+            RunHelper(inf, model, report);
 
+            report(-1, "Драйвер установлен. Ждём, пока Windows покажет сканер...");
             bool ok = false;
             for (int i = 0; i < 24; i++)
             {
                 if (ScannerDevice.UsbscanPresent()) { ok = true; break; }
+                if (i % 2 == 0) report(-1, "Ждём, пока Windows покажет сканер...");
                 Thread.Sleep(500);
             }
             if (!ok)
                 throw new Exception(
                     "Драйвер установлен, но Windows ещё не показала сканер.\n\n" +
-                    "Подождите 10 секунд, переподключите USB-кабель МФУ и нажмите «СКАНИРОВАТЬ» ещё раз.");
-            report(100, "Сканер настроен!");
+                    "Подождите несколько секунд, при необходимости переподключите USB-кабель МФУ и нажмите «СКАНИРОВАТЬ» ещё раз.");
+            report(100, "Сканер настроен! Запускаем сканирование...");
         }
         finally
         {
@@ -166,7 +172,7 @@ internal static class DriverSetup
         }
     }
 
-    private static void RunHelper(string infPath, ScannerModel model)
+    private static void RunHelper(string infPath, ScannerModel model, Action<int, string> report)
     {
         string helper = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
             "_service", "UsbResetHelper.exe");
@@ -198,11 +204,8 @@ internal static class DriverSetup
             throw new Exception("Не удалось запустить настройку сканера.\n" + ex.Message);
         }
         if (p == null) throw new Exception("Не удалось запустить настройку сканера.");
-        if (!p.WaitForExit(240000))
-        {
-            try { p.Kill(); } catch { }
-            throw new Exception("Настройка сканера заняла слишком много времени.");
-        }
+        report(-1, "Идёт установка драйвера сканера... Пожалуйста, подождите.");
+        WaitWithProgress(p, report);
 
         string logText = "";
         try { if (File.Exists(log)) logText = File.ReadAllText(log, Encoding.UTF8); }
@@ -224,6 +227,30 @@ internal static class DriverSetup
             "Windows не смогла автоматически установить драйвер сканера.\n\n" +
             "Попробуйте ещё раз. Если не получится — установите официальный драйвер Canon " +
             model.DisplayName + " вручную из пакета на сайте Canon." + detail);
+    }
+
+    // Polls the elevated helper while reporting elapsed seconds and an
+    // indeterminate "working" signal (-1), so the GUI never looks frozen.
+    private static void WaitWithProgress(Process p, Action<int, string> report)
+    {
+        Stopwatch watch = Stopwatch.StartNew();
+        int lastSecond = 0;
+        while (!p.WaitForExit(250))
+        {
+            if (watch.ElapsedMilliseconds >= 240000)
+            {
+                try { p.Kill(); } catch { }
+                throw new Exception("Настройка сканера заняла слишком много времени (больше 4 минут).");
+            }
+            int second = (int)watch.Elapsed.TotalSeconds;
+            if (second != lastSecond)
+            {
+                lastSecond = second;
+                report(-1, second < 5
+                    ? "Идёт установка драйвера сканера... " + second + " с. Пожалуйста, подождите."
+                    : "Идёт установка драйвера сканера... " + second + " с. Обычно это занимает меньше минуты.");
+            }
+        }
     }
 
     private static void TryDelete(string path)
